@@ -46,6 +46,15 @@ export default function Navbar() {
             </Link>
           )}
 
+          {user && (user.role === 'organizer' || user.role === 'admin') && (
+            <Link
+              to="/organizer/dashboard"
+              className="text-sm font-medium text-indigo-400 hover:text-indigo-300 transition-colors"
+            >
+              Analytics
+            </Link>
+          )}
+
           {user ? (
             <div className="flex items-center gap-3">
               {(user.role === 'organizer' || user.role === 'admin') && (

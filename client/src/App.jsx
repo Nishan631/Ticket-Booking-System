@@ -8,6 +8,7 @@ import Login from './pages/Login';
 import Register from './pages/Register';
 import CreateEvent from './pages/CreateEvent';
 import MyBookings from './pages/MyBookings';
+import OrganizerDashboard from './pages/OrganizerDashboard';
 
 const ProtectedRoute = ({ children, allowedRoles }) => {
   const { user, loading } = useAuth();
@@ -44,6 +45,14 @@ export default function App() {
                 element={
                   <ProtectedRoute>
                     <MyBookings />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/organizer/dashboard"
+                element={
+                  <ProtectedRoute allowedRoles={['organizer', 'admin']}>
+                    <OrganizerDashboard />
                   </ProtectedRoute>
                 }
               />

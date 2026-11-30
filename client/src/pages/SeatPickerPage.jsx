@@ -4,6 +4,7 @@ import API from '../api/client';
 import { socket } from '../api/socket';
 import { useAuth } from '../context/AuthContext';
 import SvgSeatPicker from '../components/SvgSeatPicker';
+import ETicketModal from '../components/ETicketModal';
 import {
   Calendar,
   MapPin,
@@ -13,7 +14,8 @@ import {
   CheckCircle2,
   AlertCircle,
   Lock,
-  Loader2
+  Loader2,
+  CreditCard
 } from 'lucide-react';
 
 export default function SeatPickerPage() {
@@ -30,13 +32,13 @@ export default function SeatPickerPage() {
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [successBooking, setSuccessBooking] = useState(null);
+  const [confirmedBooking, setConfirmedBooking] = useState(null);
+  const [showETicket, setShowETicket] = useState(false);
 
   // Fetch initial event & seats
   useEffect(() => {
     fetchEventAndSeats();
 
-    // Socket.io room join for live color updates
     socket.emit('join_event', id);
 
     socket.on('seat_updated', (updatedSeat) => {
@@ -110,7 +112,6 @@ export default function SeatPickerPage() {
     }
 
     if (isHolding) {
-      // Cannot change seats while actively holding. Must release or confirm.
       return;
     }
 
@@ -128,7 +129,7 @@ export default function SeatPickerPage() {
     });
   };
 
-  // STEP 1: Acquire 10-minute Redis Hold
+  // STEP 1: Hold Seats (10-minute Redis lock)
   const handleHoldSeats = async () => {
     if (!user) {
       navigate('/login');
@@ -152,14 +153,13 @@ export default function SeatPickerPage() {
       setErrorMsg(
         err.response?.data?.message || 'Failed to hold selected seats. Please choose other seats.'
       );
-      // Refresh seat status to reflect any newly occupied seats
       fetchEventAndSeats();
     } finally {
       setActionLoading(false);
     }
   };
 
-  // STEP 2: Release Hold voluntarily
+  // STEP 2: Cancel and Release Seats
   const handleReleaseSeats = async () => {
     setActionLoading(true);
     try {
@@ -178,23 +178,105 @@ export default function SeatPickerPage() {
     }
   };
 
-  // STEP 3: Confirm Booking (Atomic MongoDB write with unique index)
-  const handleConfirmBooking = async () => {
+  // Helper to dynamically load external Razorpay checkout script
+  const loadRazorpayScript = () => {
+    return new Promise((resolve) => {
+      if (window.Razorpay) {
+        resolve(true);
+        return;
+      }
+      const script = document.createElement('script');
+      script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+      script.onload = () => resolve(true);
+      script.onerror = () => resolve(false);
+      document.body.appendChild(script);
+    });
+  };
+
+  // STEP 3: Initiate Razorpay Checkout and Atomic Confirmation
+  const handleCheckoutAndPay = async () => {
     setActionLoading(true);
     setErrorMsg('');
     try {
-      const res = await API.post('/bookings/confirm', {
+      // 1. Create order on backend
+      const orderRes = await API.post('/bookings/create-payment-order', {
         eventId: id,
         seatIds: selectedSeats.map((s) => s._id)
       });
 
-      if (res.data.success) {
+      if (!orderRes.data.success) {
+        throw new Error(orderRes.data.message || 'Failed to create payment order');
+      }
+
+      const { orderId, amount, isSimulated, keyId } = orderRes.data;
+
+      // If Razorpay test keys are live, launch Razorpay Checkout Modal
+      if (!isSimulated && keyId && keyId.startsWith('rzp_')) {
+        const loaded = await loadRazorpayScript();
+        if (!loaded) {
+          throw new Error('Razorpay SDK failed to load. Please check your network connection.');
+        }
+
+        const options = {
+          key: keyId,
+          amount: amount * 100,
+          currency: 'INR',
+          name: 'SeatLock Tickets',
+          description: `Booking for ${event?.title}`,
+          order_id: orderId,
+          handler: async (response) => {
+            // Callback on successful payment
+            await finalizeBooking({
+              razorpayOrderId: response.razorpay_order_id,
+              razorpayPaymentId: response.razorpay_payment_id,
+              razorpaySignature: response.razorpay_signature
+            });
+          },
+          prefill: {
+            name: user?.name,
+            email: user?.email
+          },
+          theme: {
+            color: '#6366f1'
+          }
+        };
+
+        const paymentObject = new window.Razorpay(options);
+        paymentObject.open();
+        setActionLoading(false);
+        return;
+      }
+
+      // Seamless Simulated Test Mode (when live test keys not provided)
+      await finalizeBooking({
+        razorpayOrderId: orderId,
+        razorpayPaymentId: `pay_sim_${Date.now()}`,
+        razorpaySignature: 'simulated_test_signature'
+      });
+    } catch (err) {
+      console.error('Payment checkout error:', err);
+      setErrorMsg(err.response?.data?.message || err.message || 'Payment initiation failed.');
+      setActionLoading(false);
+    }
+  };
+
+  // Final step: Confirm booking atomically and show E-Ticket
+  const finalizeBooking = async (paymentPayload) => {
+    try {
+      const confirmRes = await API.post('/bookings/confirm', {
+        eventId: id,
+        seatIds: selectedSeats.map((s) => s._id),
+        ...paymentPayload
+      });
+
+      if (confirmRes.data.success) {
         setIsHolding(false);
         setHoldUntil(null);
-        setSuccessBooking(res.data.booking);
+        setConfirmedBooking(confirmRes.data.booking);
+        setShowETicket(true);
       }
     } catch (err) {
-      console.error('Confirm booking error:', err);
+      console.error('Confirmation error:', err);
       setErrorMsg(err.response?.data?.message || 'Booking confirmation failed.');
     } finally {
       setActionLoading(false);
@@ -203,7 +285,6 @@ export default function SeatPickerPage() {
 
   const totalPrice = selectedSeats.reduce((sum, seat) => sum + (seat.price || 0), 0);
 
-  // Format mm:ss
   const formatTime = (secs) => {
     const m = Math.floor(secs / 60);
     const s = secs % 60;
@@ -215,58 +296,6 @@ export default function SeatPickerPage() {
       <div className="max-w-7xl mx-auto px-4 py-20 text-center">
         <div className="w-10 h-10 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin mx-auto mb-4" />
         <p className="text-slate-400">Loading interactive seat layout...</p>
-      </div>
-    );
-  }
-
-  if (successBooking) {
-    return (
-      <div className="max-w-xl mx-auto px-4 py-16 text-center">
-        <div className="bg-slate-900 border border-slate-800 rounded-3xl p-8 shadow-2xl">
-          <div className="w-16 h-16 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center mx-auto mb-4">
-            <CheckCircle2 className="w-8 h-8" />
-          </div>
-          <h2 className="text-2xl font-black text-white">Booking Confirmed!</h2>
-          <p className="text-xs text-slate-400 mt-1">
-            Zero double-booking verified. Your seats are permanently locked.
-          </p>
-
-          <div className="my-6 p-4 rounded-2xl bg-slate-800/60 border border-slate-700/60 text-left space-y-2">
-            <div className="flex justify-between text-xs">
-              <span className="text-slate-400">Booking Ref:</span>
-              <span className="font-mono font-bold text-indigo-400">{successBooking.bookingReference}</span>
-            </div>
-            <div className="flex justify-between text-xs">
-              <span className="text-slate-400">Event:</span>
-              <span className="font-semibold text-white">{event.title}</span>
-            </div>
-            <div className="flex justify-between text-xs">
-              <span className="text-slate-400">Confirmed Seats:</span>
-              <span className="font-bold text-emerald-400">
-                {successBooking.seats.map((s) => s.seatNumber).join(', ')}
-              </span>
-            </div>
-            <div className="flex justify-between text-xs pt-2 border-t border-slate-700">
-              <span className="text-slate-400">Total Paid:</span>
-              <span className="font-bold text-white text-sm">₹{successBooking.totalAmount}</span>
-            </div>
-          </div>
-
-          <div className="flex gap-3">
-            <Link
-              to="/"
-              className="flex-1 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 transition-colors"
-            >
-              Browse More Events
-            </Link>
-            <Link
-              to="/my-bookings"
-              className="flex-1 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white shadow-md shadow-indigo-600/30 transition-all"
-            >
-              View My Tickets
-            </Link>
-          </div>
-        </div>
       </div>
     );
   }
@@ -341,7 +370,6 @@ export default function SeatPickerPage() {
           <div className="bg-slate-900 rounded-2xl border border-slate-800 p-6 sticky top-24 shadow-xl">
             <h3 className="text-base font-bold text-white mb-2">Reservation</h3>
 
-            {/* Hold Timer Card if currently holding */}
             {isHolding && (
               <div className="mb-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300">
                 <div className="flex items-center justify-between">
@@ -382,8 +410,8 @@ export default function SeatPickerPage() {
 
             <div className="pt-4 border-t border-slate-800 space-y-2 mb-6">
               <div className="flex justify-between text-xs text-slate-400">
-                <span>Hold Timer:</span>
-                <span className="text-slate-300 font-medium">10 Minutes Window</span>
+                <span>Hold Duration:</span>
+                <span className="text-slate-300 font-medium">10 Minutes</span>
               </div>
               <div className="flex justify-between text-sm font-bold text-white">
                 <span>Total Amount:</span>
@@ -418,18 +446,18 @@ export default function SeatPickerPage() {
               <div className="space-y-2">
                 <button
                   disabled={actionLoading}
-                  onClick={handleConfirmBooking}
+                  onClick={handleCheckoutAndPay}
                   className="w-full py-3 rounded-xl font-bold text-sm flex items-center justify-center gap-2 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white shadow-lg shadow-emerald-500/25 cursor-pointer transition-all"
                 >
                   {actionLoading ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Confirming Atomic Lock...</span>
+                      <span>Verifying Payment...</span>
                     </>
                   ) : (
                     <>
-                      <CheckCircle2 className="w-4 h-4" />
-                      <span>Confirm & Reserve Now</span>
+                      <CreditCard className="w-4 h-4" />
+                      <span>Pay with Razorpay (₹{totalPrice})</span>
                     </>
                   )}
                 </button>
@@ -444,7 +472,6 @@ export default function SeatPickerPage() {
               </div>
             )}
 
-            {/* Concurrency protection indicator */}
             <div className="mt-5 p-3 rounded-xl bg-slate-800/40 border border-slate-700/50 flex items-start gap-2 text-[11px] text-slate-400">
               <ShieldCheck className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
               <span>
@@ -454,6 +481,17 @@ export default function SeatPickerPage() {
           </div>
         </div>
       </div>
+
+      {/* Verified E-Ticket Modal */}
+      {showETicket && confirmedBooking && (
+        <ETicketModal
+          booking={confirmedBooking}
+          onClose={() => {
+            setShowETicket(false);
+            navigate('/my-bookings');
+          }}
+        />
+      )}
     </div>
   );
 }

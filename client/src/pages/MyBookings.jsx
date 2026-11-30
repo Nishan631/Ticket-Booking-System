@@ -1,11 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import API from '../api/client';
-import { Ticket, Calendar, MapPin, ArrowRight, Clock, CheckCircle } from 'lucide-react';
+import ETicketModal from '../components/ETicketModal';
+import { Ticket, Calendar, MapPin, ArrowRight, QrCode, CheckCircle } from 'lucide-react';
 
 export default function MyBookings() {
   const [bookings, setBookings] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [selectedBookingForTicket, setSelectedBookingForTicket] = useState(null);
 
   useEffect(() => {
     fetchBookings();
@@ -100,17 +102,32 @@ export default function MyBookings() {
                 </div>
               </div>
 
-              {/* Price & Timestamp */}
-              <div className="flex md:flex-col items-center md:items-end justify-between w-full md:w-auto pt-4 md:pt-0 border-t md:border-t-0 border-slate-800">
-                <span className="text-xs text-slate-400">Total Paid</span>
-                <span className="text-2xl font-black text-emerald-400">₹{booking.totalAmount}</span>
-                <span className="text-[10px] text-slate-500 mt-1">
-                  Booked on {new Date(booking.createdAt).toLocaleDateString()}
-                </span>
+              {/* Action & Total */}
+              <div className="flex md:flex-col items-center md:items-end justify-between w-full md:w-auto pt-4 md:pt-0 border-t md:border-t-0 border-slate-800 gap-3">
+                <div className="text-left md:text-right">
+                  <span className="text-xs text-slate-400">Total Paid</span>
+                  <div className="text-2xl font-black text-emerald-400">₹{booking.totalAmount}</div>
+                </div>
+
+                <button
+                  onClick={() => setSelectedBookingForTicket(booking)}
+                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-400 hover:to-purple-500 text-white text-xs font-bold shadow-md shadow-indigo-500/20 flex items-center gap-1.5 cursor-pointer transition-all"
+                >
+                  <QrCode className="w-4 h-4" />
+                  View E-Ticket
+                </button>
               </div>
             </div>
           ))}
         </div>
+      )}
+
+      {/* View E-Ticket Modal */}
+      {selectedBookingForTicket && (
+        <ETicketModal
+          booking={selectedBookingForTicket}
+          onClose={() => setSelectedBookingForTicket(null)}
+        />
       )}
     </div>
   );
