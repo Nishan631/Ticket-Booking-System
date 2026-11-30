@@ -3,14 +3,18 @@ const router = express.Router();
 const {
   holdSeats,
   releaseSeats,
+  createPaymentOrder,
   confirmBooking,
-  getMyBookings
+  getMyBookings,
+  getOrganizerAnalytics
 } = require('../controllers/bookingController');
-const { protect } = require('../middleware/auth');
+const { protect, authorize } = require('../middleware/auth');
 
 router.post('/hold', protect, holdSeats);
 router.post('/release', protect, releaseSeats);
+router.post('/create-payment-order', protect, createPaymentOrder);
 router.post('/confirm', protect, confirmBooking);
 router.get('/my-bookings', protect, getMyBookings);
+router.get('/organizer/analytics', protect, authorize('organizer', 'admin'), getOrganizerAnalytics);
 
 module.exports = router;

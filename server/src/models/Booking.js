@@ -58,6 +58,10 @@ const bookingSchema = new mongoose.Schema(
       unique: true,
       required: true
     },
+    qrCodeDataUrl: {
+      type: String,
+      default: null
+    },
     // Hold expiration reference
     expiresAt: {
       type: Date,
