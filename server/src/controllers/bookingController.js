@@ -63,28 +63,55 @@ const holdSeats = async (req, res) => {
       ]
     };
 
-    const eligibleSeats = await Seat.find(updateCondition);
-
-    if (eligibleSeats.length !== seatIds.length) {
-      await releaseSeatsInRedis(eventId, seatIds, userId);
-      return res.status(409).json({
-        success: false,
-        message: 'One or more seats are no longer available for hold'
-      });
-    }
-
-    await Seat.updateMany(
-      { _id: { $in: seatIds } },
-      {
-        $set: {
-          status: 'held',
-          heldBy: userId,
-          heldUntil: holdUntil
-        }
+    const updatePayload = {
+      $set: {
+        status: 'held',
+        heldBy: userId,
+        heldUntil: holdUntil
       }
-    );
+    };
 
-    const updatedSeats = await Seat.find({ _id: { $in: seatIds } });
+    let updatedSeats = [];
+
+    if (seatIds.length === 1) {
+      // Single-seat fast path: strictly atomic document-level findOneAndUpdate
+      const lockedSeat = await Seat.findOneAndUpdate(
+        {
+          _id: seatIds[0],
+          eventId: eventId,
+          $or: updateCondition.$or
+        },
+        updatePayload,
+        { new: true }
+      );
+
+      if (!lockedSeat) {
+        await releaseSeatsInRedis(eventId, seatIds, userId);
+        return res.status(409).json({
+          success: false,
+          message: 'Seat is no longer available for hold'
+        });
+      }
+
+      updatedSeats = [lockedSeat];
+    } else {
+      // Multi-seat path: conditional updateMany with rollback if any seat failed condition
+      const updateResult = await Seat.updateMany(updateCondition, updatePayload);
+
+      if (updateResult.matchedCount !== seatIds.length) {
+        await Seat.updateMany(
+          { _id: { $in: seatIds }, eventId, status: 'held', heldBy: userId },
+          { $set: { status: 'available', heldBy: null, heldUntil: null } }
+        );
+        await releaseSeatsInRedis(eventId, seatIds, userId);
+        return res.status(409).json({
+          success: false,
+          message: 'One or more seats are no longer available for hold'
+        });
+      }
+
+      updatedSeats = await Seat.find({ _id: { $in: seatIds } });
+    }
 
     if (req.io) {
       updatedSeats.forEach((seat) => {
