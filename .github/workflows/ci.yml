@@ -1,0 +1,97 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  # -----------------------------------------------------------
+  # Stage 1: Lint & Unit Validation
+  # -----------------------------------------------------------
+  lint-and-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+          cache-dependency-path: |
+            server/package-lock.json
+            client/package-lock.json
+
+      - name: Install Server Dependencies
+        run: |
+          cd server
+          npm ci
+
+      - name: Install Client Dependencies & Run Oxlint
+        run: |
+          cd client
+          npm ci
+          npm run lint
+
+  # -----------------------------------------------------------
+  # Stage 2: Build Frontend
+  # -----------------------------------------------------------
+  build-frontend:
+    needs: lint-and-validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Build Vite App
+        run: |
+          cd client
+          npm ci
+          npm run build
+
+  # -----------------------------------------------------------
+  # Stage 3: Concurrency & Integration Smoke Tests with Redis & Mongo
+  # -----------------------------------------------------------
+  integration-and-concurrency:
+    needs: lint-and-validate
+    runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: mongo:7-jammy
+        ports:
+          - 27017:27017
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Server Dependencies & Seed
+        run: |
+          cd server
+          npm ci
+          npm run seed
+        env:
+          MONGO_URI: mongodb://127.0.0.1:27017/ticket_booking
+          REDIS_URL: redis://127.0.0.1:6379
+          JWT_SECRET: ci_secret_key_testing_only
+
+      - name: Execute Concurrency Smoke Test
+        run: |
+          node tests/run-concurrency-test.js
