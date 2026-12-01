@@ -1,6 +1,5 @@
 const mongoose = require('mongoose');
 const dotenv = require('dotenv');
-const bcrypt = require('bcryptjs');
 
 dotenv.config();
 
@@ -21,21 +20,18 @@ const seedData = async () => {
     await Seat.deleteMany({});
     console.log('[Seed] Cleared existing Users, Events, and Seats');
 
-    // Create organizer & normal user
-    const organizerPassword = await bcrypt.hash('organizer123', 10);
-    const userPassword = await bcrypt.hash('user123', 10);
-
+    // Create organizer & normal user (passwords are hashed by User pre-save hook)
     const organizer = await User.create({
       name: 'Event Horizon Organizers',
       email: 'organizer@campus.edu',
-      password: organizerPassword,
+      password: 'organizer123',
       role: 'organizer'
     });
 
-    const studentUser = await User.create({
+    await User.create({
       name: 'Nishant Student',
       email: 'student@campus.edu',
-      password: userPassword,
+      password: 'user123',
       role: 'user'
     });
 
