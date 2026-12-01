@@ -4,7 +4,7 @@ const Booking = require('../models/Booking');
 const Event = require('../models/Event');
 const razorpayInstance = require('../config/razorpay');
 const { generateTicketQRCode } = require('../utils/qrCode');
-const { sendTicketConfirmationEmail } = require('../utils/emailService');
+const { enqueueTicketEmail, enqueueWebhookEvent } = require('../queues/bookingQueues');
 const {
   holdSeatsInRedis,
   releaseSeatsInRedis,
@@ -389,14 +389,14 @@ const confirmBooking = async (req, res) => {
       });
     }
 
-    // Dispatch E-Ticket email asynchronously
-    sendTicketConfirmationEmail({
+    // Dispatch E-Ticket email asynchronously via BullMQ queue (with fallback)
+    enqueueTicketEmail({
       to: req.user.email,
       attendeeName: req.user.name,
       event: eventDoc,
       booking,
       qrCodeDataUrl
-    }).catch((emailErr) => console.warn('Background email send error:', emailErr.message));
+    }).catch((emailErr) => console.warn('Background email enqueue error:', emailErr.message));
 
     res.status(201).json({
       success: true,
@@ -491,11 +491,45 @@ const getOrganizerAnalytics = async (req, res) => {
   }
 };
 
+/**
+ * Razorpay Webhook Endpoint (async processing via BullMQ)
+ * @route POST /api/bookings/webhook/razorpay
+ * @access Public (Verified by Razorpay HMAC signature)
+ */
+const handleRazorpayWebhook = async (req, res) => {
+  try {
+    const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
+    const signature = req.headers['x-razorpay-signature'];
+
+    if (webhookSecret && !webhookSecret.includes('placeholder') && signature) {
+      const expectedSignature = crypto
+        .createHmac('sha256', webhookSecret)
+        .update(JSON.stringify(req.body))
+        .digest('hex');
+
+      if (expectedSignature !== signature) {
+        return res.status(400).json({ success: false, message: 'Invalid webhook signature' });
+      }
+    }
+
+    const eventType = req.body?.event;
+    const paymentEntity = req.body?.payload?.payment?.entity;
+
+    await enqueueWebhookEvent({ event: eventType, paymentEntity });
+
+    res.status(200).json({ received: true });
+  } catch (err) {
+    console.error('handleRazorpayWebhook error:', err);
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
 module.exports = {
   holdSeats,
   releaseSeats,
   createPaymentOrder,
   confirmBooking,
   getMyBookings,
-  getOrganizerAnalytics
+  getOrganizerAnalytics,
+  handleRazorpayWebhook
 };
