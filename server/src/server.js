@@ -8,7 +8,7 @@ dotenv.config();
 
 const connectDB = require('./config/db');
 const redisClient = require('./config/redis');
-const startHoldExpirationWorker = require('./utils/holdExpirationWorker');
+const { startWorkers, stopWorkers } = require('./workers/bookingWorkers');
 
 // Initialize database
 connectDB();
@@ -53,8 +53,22 @@ app.use('/api/auth', require('./routes/authRoutes'));
 app.use('/api/events', require('./routes/eventRoutes'));
 app.use('/api/bookings', require('./routes/bookingRoutes'));
 
-// Start background expiration worker for seat holds
-startHoldExpirationWorker(io);
+// Start BullMQ async workers (or fallback sweeper if Redis is unavailable)
+let workersStarted = false;
+const initWorkersOnce = () => {
+  if (workersStarted) return;
+  workersStarted = true;
+  startWorkers(io);
+};
+
+if (redisClient && redisClient.status === 'ready') {
+  initWorkersOnce();
+} else if (redisClient) {
+  redisClient.once('ready', initWorkersOnce);
+  setTimeout(initWorkersOnce, 2000);
+} else {
+  initWorkersOnce();
+}
 
 // Socket.io Realtime Events
 io.on('connection', (socket) => {
@@ -89,3 +103,11 @@ const PORT = process.env.PORT || 5000;
 server.listen(PORT, () => {
   console.log(`[Server] Running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT}`);
 });
+
+const shutdown = async () => {
+  await stopWorkers();
+  server.close(() => process.exit(0));
+};
+
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
